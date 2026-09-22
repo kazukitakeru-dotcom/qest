@@ -1,7 +1,7 @@
 // ファイルを更新したら CACHE_NAME を必ず上げること。
 // 上げないと古いキャッシュが配られて、変更が端末に届かない。
 // 新しいファイルを足したら FILES_TO_CACHE にも追加する。
-const CACHE_NAME = 'questlist-v8';
+const CACHE_NAME = 'questlist-v9';
 const FILES_TO_CACHE = [
   './',
   './index.html',
@@ -13,9 +13,10 @@ const FILES_TO_CACHE = [
   './icons/icon-512.png'
 ];
 
+// インストール時は cache: 'reload' で必ず取り直す。通すと新しい版のキャッシュに古いファイルが入る
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(FILES_TO_CACHE))
+    caches.open(CACHE_NAME).then(cache => cache.addAll(FILES_TO_CACHE.map(u => new Request(u, { cache: 'reload' }))))
   );
   self.skipWaiting();
 });
