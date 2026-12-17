@@ -563,3 +563,28 @@ input  { font-family: inherit; }
 ::-webkit-scrollbar { width: 3px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+/* 過去の達成（日付ごと） */
+/* 件数が多いと各カードが縮んで潰れるので縮ませない */
+.history-list > * { flex-shrink: 0; }
+.history-past-title {
+  margin-top: 14px;
+  font-size: 13px; font-weight: 700;
+  color: var(--subtext);
+  letter-spacing: .04em;
+}
+.history-day-label {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--subtext);
+}
+.history-more-btn {
+  margin-top: 8px;
+  min-height: 44px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--accent);
+  font-size: 14px; font-weight: 600;
+}
+.history-more-btn:active { background: var(--accent-bg2); }

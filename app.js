@@ -78,6 +78,9 @@ function dbRawDelete(store, id) {
 function tombKey(store, id) { return `${store}:${id}`; }
 
 async function dbPut(store, item) {
+  // いつこの端末で変えたか。同期で両方の端末が同じ項目を変えていたとき、
+  // 「後から同期した方」ではなく「後から変えた方」を残すために使う（sync.js）
+  if (STORES.includes(store) && item && typeof item === 'object') item._at = Date.now();
   await dbRawPut(store, item);
   // 元に戻す（undo）で復活させたときは墓標を取り下げる
   if (STORES.includes(store)) await dbRawDelete('tombstones', tombKey(store, item.id));
@@ -163,6 +166,11 @@ function sortQuests(list) {
   return [...list].sort((a, b) => {
     const cd = CAT_ORDER[a.category] - CAT_ORDER[b.category];
     if (cd !== 0) return cd;
+    // 期限ありは期限の近い順（同じ日・期限なしは優先度順）
+    if (a.category === 'deadline') {
+      const da = a.deadline || '9999-12-31', db = b.deadline || '9999-12-31';
+      if (da !== db) return da < db ? -1 : 1;
+    }
     return a.priority - b.priority;
   });
 }
@@ -590,14 +598,66 @@ function renderHistory() {
 
   list.innerHTML = '';
 
+  const pastH = state.history.filter(h => { const d = localDateOfIso(h.completedAt); return d && d < today; });
+
   if (todayH.length === 0) {
-    list.innerHTML = '<div class="empty-state"><div class="empty-icon">📜</div><p>まだ完了したクエストがありません</p></div>';
-    return;
+    list.innerHTML = `<div class="empty-state"><div class="empty-icon">📜</div><p>${pastH.length ? '今日は' : ''}まだ完了したクエストがありません</p></div>`;
+    if (pastH.length === 0) return;
   }
 
-  [...todayH]
-    .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''))
-    .forEach(h => {
+  byNewest(todayH).forEach(h => list.appendChild(makeHistoryEl(h)));
+  renderPastHistory(list, pastH);
+}
+
+// 過去の達成：日付ごとにまとめ、新しい日から HISTORY_DAYS_STEP 日ずつ見せる
+const HISTORY_DAYS_STEP = 7;
+let historyDaysShown = HISTORY_DAYS_STEP;
+
+function renderPastHistory(list, pastH) {
+  const byDay = new Map();
+  for (const h of pastH) {
+    const d = localDateOfIso(h.completedAt);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(h);
+  }
+  const days = [...byDay.keys()].sort().reverse();
+  if (days.length === 0) return;
+
+  const head = document.createElement('div');
+  head.className = 'history-past-title';
+  head.textContent = `これまでの達成（${pastH.length}件）`;
+  list.appendChild(head);
+
+  for (const d of days.slice(0, historyDaysShown)) {
+    const items = byDay.get(d);
+    const [y, m, dd] = d.split('-').map(Number);
+    const wd = '日月火水木金土'[new Date(y, m - 1, dd).getDay()];
+    const label = document.createElement('div');
+    label.className = 'history-day-label';
+    label.textContent = `${y}年${m}月${dd}日（${wd}）　${items.length}件`;
+    list.appendChild(label);
+    byNewest(items).forEach(h => list.appendChild(makeHistoryEl(h)));
+  }
+
+  if (days.length > historyDaysShown) {
+    const more = document.createElement('button');
+    more.className = 'history-more-btn';
+    more.textContent = `さらに前を見る（残り${days.length - historyDaysShown}日）`;
+    more.addEventListener('click', () => {
+      historyDaysShown += HISTORY_DAYS_STEP * 2;
+      const top = list.scrollTop;
+      renderHistory();
+      list.scrollTop = top;
+    });
+    list.appendChild(more);
+  }
+}
+
+function byNewest(arr) {
+  return [...arr].sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+}
+
+function makeHistoryEl(h) {
       const cat  = CAT[h.category] || CAT.normal;
       const time = new Date(h.completedAt).toLocaleTimeString('ja-JP', { hour:'2-digit', minute:'2-digit' });
       const div  = document.createElement('div');
@@ -614,8 +674,7 @@ function renderHistory() {
             </div>
           </div>
         </div>`;
-      list.appendChild(div);
-    });
+      return div;
 }
 
 // ============================================================
@@ -847,7 +906,7 @@ async function init() {
   // Main
   document.getElementById('btn-add').addEventListener('click', () => openEdit('quest', null, 'screen-main'));
   document.getElementById('btn-history').addEventListener('click', () => {
-    renderHistory(); showScreen('screen-history');
+    historyDaysShown = HISTORY_DAYS_STEP; renderHistory(); showScreen('screen-history');
   });
   document.getElementById('btn-templates').addEventListener('click', () => {
     renderTemplates(); showScreen('screen-templates');

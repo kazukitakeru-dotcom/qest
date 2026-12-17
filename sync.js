@@ -406,6 +406,18 @@ async function _localSig(store, id) {
   return tomb ? DELETED_SIG : null;
 }
 
+// 項目を変えた（消した）時刻。古い記録には無いので 0
+function _editedAt(data) {
+  const v = Number(data && data._at);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+async function _localEditedAt(store, id) {
+  const item = await dbGet(store, id);
+  if (item) return _editedAt(item);
+  const tomb = await dbGet('tombstones', _key(store, id));
+  return tomb ? (Number(tomb.at) || 0) : 0;
+}
+
 // ---- 取得 ----
 async function _pull(sync) {
   // 手元が空なのに同期の記録だけ残っている＝ブラウザに保存領域を回収されたなど、
@@ -440,14 +452,21 @@ async function _pull(sync) {
     // 「理由なく消えている」状態なので、ローカル変更とは見なさずサーバーの内容を取り戻す。
     // ブラウザに保存領域を回収されると、これが無いと二度と復元できなくなる。
     const sig = await _localSig(row.store, row.id);
-    if (sig !== null && sync.items[k] !== undefined && sync.items[k] !== sig) continue;
+    if (sig !== null && sync.items[k] !== undefined && sync.items[k] !== sig) {
+      // 両方の端末で変えていた。以前は「後から同期した端末」の内容が勝っていたが、
+      // 変えた時刻（_at）が両方に付いていれば「後から変えた方」を残す。
+      // 付いていない古い記録どうしは、これまでどおりこの端末の変更を残す。
+      const remoteAt = _editedAt(row.data);
+      const localAt  = await _localEditedAt(row.store, row.id);
+      if (!(remoteAt && localAt && remoteAt > localAt)) continue;
+    }
 
     if (row.deleted) {
       await dbRawDelete(row.store, row.id);
       // 手元にも墓標を残す。残さないと次回こちらから押し戻してしまう。
       await dbRawPut('tombstones', {
         id: k, store: row.store, itemId: row.id,
-        at: Date.parse(row.updated_at) || Date.now(),
+        at: _editedAt(row.data) || Date.parse(row.updated_at) || Date.now(),
       });
       sync.items[k] = DELETED_SIG;
     } else {
@@ -514,7 +533,7 @@ async function _push(sync) {
   for (const t of await dbGetAll('tombstones')) {
     if (!STORES.includes(t.store)) continue;
     if (sync.items[t.id] === DELETED_SIG) continue;
-    rows.push({ user_id: userId, store: t.store, id: t.itemId, data: {}, deleted: true });
+    rows.push({ user_id: userId, store: t.store, id: t.itemId, data: { _at: Number(t.at) || Date.now() }, deleted: true });
   }
 
   if (rows.length) {
