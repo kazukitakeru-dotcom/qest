@@ -307,33 +307,48 @@ async function deleteQuest(id, el) {
 //  SWIPE TO DELETE
 // ============================================================
 function setupSwipe(cardEl, onDelete) {
-  let startX = 0, dx = 0, dragging = false;
+  // 縦スクロール中に指が少し横へずれただけで削除されないよう、
+  // 動き始めの向きを見て、縦なら最後までスワイプ扱いにしない。
+  let startX = 0, startY = 0, dx = 0, dragging = false, dir = null;
   const THRESHOLD = 80;
 
   cardEl.addEventListener('touchstart', e => {
     startX   = e.touches[0].clientX;
+    startY   = e.touches[0].clientY;
+    dx       = 0;
+    dir      = null;
     dragging = true;
     cardEl.style.transition = 'none';
   }, { passive: true });
 
   cardEl.addEventListener('touchmove', e => {
     if (!dragging) return;
-    dx = e.touches[0].clientX - startX;
+    const mx = e.touches[0].clientX - startX;
+    const my = e.touches[0].clientY - startY;
+    if (!dir) {
+      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
+      dir = Math.abs(mx) > Math.abs(my) ? 'x' : 'y';
+    }
+    if (dir !== 'x') { dx = 0; return; }
+    dx = mx;
     if (dx < 0) cardEl.style.transform = `translateX(${dx}px)`;
   }, { passive: true });
 
-  cardEl.addEventListener('touchend', () => {
+  const end = () => {
     if (!dragging) return;
     dragging = false;
     cardEl.style.transition = 'transform .25s ease';
-    if (dx < -THRESHOLD) {
+    if (dir === 'x' && dx < -THRESHOLD) {
       cardEl.style.transform = 'translateX(-110%)';
       setTimeout(onDelete, 180);
     } else {
       cardEl.style.transform = 'translateX(0)';
     }
     dx = 0;
-  });
+    dir = null;
+  };
+  cardEl.addEventListener('touchend', end);
+  cardEl.addEventListener('touchcancel', end);
 }
 
 // ============================================================
@@ -439,17 +454,13 @@ async function saveEdit() {
       if (q) { Object.assign(q, { name, priority, category, deadline }); await dbPut('quests', q); }
     } else {
       if (isRec) {
-        // 新規クエスト追加時に継続設定する場合は recurring store に保存（旧仕様互換）
-        const def = { id: genId(), name, priority, category, days };
-        await dbPut('recurring', def);
-        state.recurring.push(def);
-        const dayOfWeek = new Date().getDay();
-        if (days.length === 0 || days.includes(dayOfWeek)) {
-          // 今日ぶんとして印を付ける。付けないと次の4時チェックで
-          // 「前回ぶん」と見なされて消えてしまう。
-          await addQuestToState({ name, priority, category, deadline: null,
-                                  recurringDefId: def.id, recurringDate: todayLocalStr() });
-        }
+        // 「毎日繰り返す」は自動追加ありのテンプレートとして保存する。
+        // 以前は旧仕様の recurring 置き場に入れていたが、毎朝4時の自動追加はテンプレートしか見ないため、
+        // 翌朝に「前回ぶん」として消されたきり二度と出てこなかった。
+        const t = { id: genId(), name, priority, category, recurring: true, days };
+        await dbPut('templates', t);
+        state.templates.push(t);
+        await addRecurringInstance(t, todayLocalStr(), new Date().getDay());
       } else {
         await addQuestToState({ name, priority, category, deadline, recurringDefId: null });
       }
@@ -660,28 +671,57 @@ async function processRecurring() {
 
   // recurring テンプレートを今日分として追加
   for (const t of state.templates) {
-    if (!t.recurring) continue;
-    // 曜日指定あり → 今日の曜日と一致しなければスキップ
-    if (t.days && t.days.length > 0 && !t.days.includes(dow)) continue;
-
-    const id = `rec:${t.id}:${today}`;
-    if (state.quests.some(q => q.id === id)) continue;   // もう作られている
-    if (state.history.some(h => h.id === id)) continue;  // 他の端末で今日ぶんを完了済み
-    if (await dbGet('tombstones', tombKey('quests', id))) continue; // 他の端末で今日ぶんを削除済み
-
-    await addQuestToState({
-      id,
-      name:          t.name,
-      priority:      t.priority,
-      category:      t.category,
-      deadline:      null,
-      recurringDefId: t.id,  // テンプレートIDを紐付け
-      recurringDate:  today
-    });
+    await addRecurringInstance(t, today, dow);
   }
 
   state.meta.lastRecurring = today;
   await dbPut('meta', state.meta);
+}
+
+/** 自動追加テンプレート1件ぶんの「今日のクエスト」を作る（もう有る・済み・消した なら作らない） */
+async function addRecurringInstance(t, today, dow) {
+  if (!t.recurring) return;
+  // 曜日指定あり → 今日の曜日と一致しなければスキップ
+  if (t.days && t.days.length > 0 && !t.days.includes(dow)) return;
+
+  const id = `rec:${t.id}:${today}`;
+  if (state.quests.some(q => q.id === id)) return;   // もう作られている
+  if (state.history.some(h => h.id === id)) return;  // 他の端末で今日ぶんを完了済み
+  if (await dbGet('tombstones', tombKey('quests', id))) return; // 他の端末で今日ぶんを削除済み
+  // 旧仕様（recurring 置き場）から移したテンプレートは、旧IDで作られた今日ぶんがあれば作らない
+  const ids = [t.id, t.fromRecurring].filter(Boolean);
+  const sameDay = x => ids.includes(x.recurringDefId) && x.recurringDate === today;
+  if (state.quests.some(sameDay) || state.history.some(sameDay)) return;
+
+  await addQuestToState({
+    id,
+    name:          t.name,
+    priority:      t.priority,
+    category:      t.category,
+    deadline:      null,
+    recurringDefId: t.id,  // テンプレートIDを紐付け
+    recurringDate:  today
+  });
+}
+
+/** 旧仕様の recurring 置き場にある「毎日繰り返す」を、自動追加ありのテンプレートとして写す。
+ *  元の recurring は消さずに残す。テンプレートIDは旧IDから決め打ちで作るので、
+ *  複数の端末で写しても二重にならない。一度写して消したもの（墓標あり）は写し直さない。
+ *  写したものが今日の曜日に当たれば、今日ぶんもその場で作る（翌朝まで待たせない）。 */
+async function migrateLegacyRecurring() {
+  const today = todayLocalStr();
+  const dow   = new Date().getDay();
+  for (const def of state.recurring) {
+    if (!def || !def.id || !def.name) continue;
+    const tid = `recdef:${def.id}`;
+    if (state.templates.some(t => t.id === tid || t.fromRecurring === def.id)) continue;
+    if (await dbGet('tombstones', tombKey('templates', tid))) continue;
+    const t = { id: tid, name: def.name, priority: def.priority || 3, category: def.category || 'normal',
+                recurring: true, days: Array.isArray(def.days) ? def.days : [], fromRecurring: def.id };
+    await dbPut('templates', t);
+    state.templates.push(t);
+    if (isPast4AM()) await addRecurringInstance(t, today, dow);
+  }
 }
 
 /** アプリ起動中に4時になったら自動実行するタイマーをセット */
@@ -712,14 +752,28 @@ async function exportData() {
     href: url, download: `questlist-backup-${todayLocalStr()}.json`
   });
   a.click();
-  URL.revokeObjectURL(url);
+  // すぐ無効にすると iPhone で保存に失敗することがあるので、少し待ってから
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 async function importData(file) {
   try {
     const text = await file.text();
     const data = JSON.parse(text);
-    if (!data.version) throw new Error('形式が正しくありません');
+    if (!data.version || !['quests', 'templates', 'recurring', 'history'].some(k => Array.isArray(data[k])))
+      throw new Error('QUEST LIST のバックアップではないようです');
+
+    // 何が何に置き換わるかを見せてから確認する
+    const n = v => (Array.isArray(v) ? v.length : 0);
+    const at = data.exportedAt ? new Date(data.exportedAt).toLocaleString('ja-JP') : '不明';
+    const synced = typeof sbIsLoggedIn === 'function' && sbIsLoggedIn();
+    const msg =
+      `バックアップ（${at} 作成）で、この端末のデータを置き換えます。\n\n` +
+      `いま：クエスト${state.quests.length}件／テンプレート${state.templates.length}件／完了履歴${state.history.length}件\n` +
+      `復元後：クエスト${n(data.quests)}件／テンプレート${n(data.templates)}件／完了履歴${n(data.history)}件\n\n` +
+      (synced ? '⚠️ 同期中なので、バックアップに無いものは同期している全端末からも消えます。\n\n' : '') +
+      'よろしいですか？';
+    if (!confirm(msg)) return;
 
     for (const s of STORES) await dbClear(s);
     for (const q of (data.quests    || [])) await dbPut('quests',    q);
@@ -764,6 +818,8 @@ async function init() {
   }
 
   await pruneTombstones();
+
+  await migrateLegacyRecurring();
 
   // 起動時に4時チェック（4時以降なら即実行）
   await processRecurring();
